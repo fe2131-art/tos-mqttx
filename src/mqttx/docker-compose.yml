@@ -1,0 +1,102 @@
+# ============================================================
+# MQTTX Web 1.14.1 for TOS 7 (#1129)
+# - Upstream: https://github.com/emqx/MQTTX
+#   (Apache-2.0, see upstream-LICENSE.txt; GitHub API says
+#   apache-2.0, the LICENSE text at tag v1.14.1 settles it).
+#   Image: emqx/mqttx-web:v1.14.1 on Docker Hub, upstream's
+#   own image (deploy_web.yaml pushes emqx/mqttx-web on
+#   release; not a third-party rebuild).
+# - Image: emqx/mqttx-web:v1.14.1 on Docker Hub.
+#   Measured via the Hub + registry APIs on 2026-12-29: amd64
+#   56,421,237 B
+#   sha256:1d107859cdaee7b7ce59e7bc6d0005dabee57232ed53ec418d53b2d0afed2992,
+#   arm64 56,419,621 B
+#   sha256:8722ba035cb97ca9e86182a206eb8f7b5a0045b16c67c35be0406c7d2d61c4a7;
+#   manifest index sha256:6a88bc240f8c1c1b26fe641dfb1963f5d3c9a5fc32630bb30d4de60f1091347d.
+#   The version tag 1.14.1 is pinned; latest is prohibited.
+#   The Dockerfile is FROM node:18-alpine, npm i -g
+#   http-server, WORKDIR /app, COPY dist ./, EXPOSE 80,
+#   CMD ["http-server", "-p", "80"]. The web/ changes from
+#   v1.13.3 to v1.14.1 are version bumps + lint/typecheck
+#   config + formatting only, no functional change, so the
+#   pool's v1.13.3 B evaluation carries over.
+# - License: Apache-2.0 per the upstream LICENSE at tag
+#   v1.14.1.
+# - Single container, one published port: WebUI on 8080
+#   inside, 19744 on the NAS. No login; connections live in
+#   the browser's localStorage only.
+# - Data: none server-side. The image serves static files
+#   only (no backend API, no volumes, no appdata). The
+#   browser connects directly to the MQTT broker the user
+#   chooses over WebSocket; the server never proxies. The
+#   suggested default broker is broker.emqx.io (EMQX public
+#   test broker). There is no D18 fallback to design: with
+#   no server-side writes, a root-owned appdata folder
+#   cannot break the boot. The boot check proves the
+#   no-writes claim by starting with /app read-only
+#   (Phase C).
+# - Non-root: the stock entrypoint is the node image's
+#   docker-entrypoint.sh, which only execs "$@" (verified
+#   from the shipped layer-4 blob). The image ships a node
+#   user 1000:1000 (addgroup -g 1000 node, adduser -u 1000).
+#   The compose runs http-server -p 8080 as 1000:1000 via a
+#   command: override (the stock Cmd binds port 80, a
+#   privileged port uid 1000 cannot bind). No wrapper, no
+#   capabilities, no privileged, no host network.
+# - Secrets (F10): no literal secret is baked into this
+#   file. There is no login and no API key: the web UI is
+#   unauthenticated, so there is no default credential to
+#   rotate. Broker credentials the user types are stored in
+#   their own browser's localStorage, never on the NAS. Do
+#   not expose the port beyond a trusted LAN.
+# - Ports (F8): only 8080 is published. No other port is
+#   needed (the web UI serves the client; the browser opens
+#   its own WebSocket to the broker).
+# - External connections (C8, user-driven only, no
+#   telemetry): the served app makes no automatic external
+#   request. Google Tag Manager is off in this Docker build
+#   (VUE_APP_IS_ONLINE_ENV is unset: .env.docker is empty;
+#   verified in the shipped dist bundle, which has no
+#   VUE_APP_IS_ONLINE_ENV key). There is no update check and
+#   no AI feature in the web build, and the page loads no CDN
+#   assets. External traffic happens only when the user
+#   connects to a broker (browser to broker, direct) or
+#   clicks an outbound link (mqttx.app, emqx.com, GitHub).
+# - /tmp is intentionally NOT bind-mounted: the server
+#   writes nothing anywhere, so there is no temp dir to
+#   provide.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: emqx/mqttx-web:v1.14.1
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      - TZ=UTC
+    ports:
+      - "19744:8080"
+    # Stock entrypoint (docker-entrypoint.sh) execs "$@" as
+    #-is; the command override only moves the listen port off
+    # the privileged 80 so uid 1000 can bind it. No wrapper:
+    # the entrypoint performs no root-only step.
+    command: ["http-server", "-p", "8080"]
+    # Healthcheck: the image ships no HEALTHCHECK, so probe
+    # the unauthenticated web UI root (200 HTML, no login
+    # needed). wget is busybox wget (/usr/bin/wget in the
+    # alpine base layer, verified by expanding the shipped
+    # layer); curl is NOT in the image at runtime (it was a
+    # build-dep only), so curl must not be used here.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+x-app-meta:
+  web:
+    port: 19744
+    protocol: http
